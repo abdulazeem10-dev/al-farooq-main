@@ -11,7 +11,7 @@ The app is split into `frontend/` and `backend/`. The Node.js API stores restaur
 ## Deploy the API on Render
 
 1. Push this project to GitHub.
-2. Create a Render Web Service with root directory `backend`, build command `npm install`, and start command `npm start`. If you deploy from the backend-only repository, leave the root directory empty, or use its `render.yaml` as a Blueprint.
+2. Create a Render Web Service with root directory `backend`, build command `npm install`, and start command `npm start`. Both the full repository and the backend-only repository keep the server in the `backend` folder. Or use `backend/render.yaml` as a Blueprint.
 3. Set `MONGODB_URI`, `MONGODB_DB=al_farook`, `JWT_SECRET` (at least 32 characters), `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`, and `FRONTEND_ORIGIN` (the exact Vercel site origin). Optional `ADMIN_EMAIL` and `ADMIN_PASSWORD` create the Al-Farook restaurant account on first startup.
 4. After deployment, open `https://YOUR-API.onrender.com/health` and confirm it returns `{"ok":true,...}`.
 
