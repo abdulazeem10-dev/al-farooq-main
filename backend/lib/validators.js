@@ -28,8 +28,12 @@ function normalizePhone(value, defaultCountryCode) {
  * Server-side validation of an order submitted by a staff/billing user.
  * Returns true only when every price, total, tax, and payment field is
  * internally consistent with the current menu and inventory.
+ *
+ * `tableSetup`: the restaurant's AC charge, which a dine-in bill may carry.
+ * `saved`: the order as the server has it. Its lines were checked when they were added, so a price that has
+ * changed on the menu since then, or a dish that is sold out now, does not stop the bill.
  */
-function validStaffOrder(order, menu, inventory = []) {
+function validStaffOrder(order, menu, inventory = [], { tableSetup, saved } = {}) {
   if (
     !order || typeof order !== 'object' ||
     !String(order.id || '').trim() || String(order.id).length > 80 ||
@@ -50,6 +54,9 @@ function validStaffOrder(order, menu, inventory = []) {
   const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
   const near = (a, b) => Number.isFinite(Number(a)) && Math.abs(Number(a) - b) < 0.011;
 
+  const lineKey = l => [l.menuItemId, l.variant, l.size, l.style, l.price, l.name, Boolean(l.taxExempt)].map(x => String(x ?? '')).join('|');
+  const savedLines = new Set((saved?.items || []).map(lineKey));
+
   let subtotal = 0, taxable = 0, expectedCost = 0;
 
   const recipeCostComplete = order.items.every(line => {
@@ -66,10 +73,23 @@ function validStaffOrder(order, menu, inventory = []) {
     const variantKey = String(line.variant || '').toLowerCase();
 
     if (
-      !item || item.available === false ||
       !Number.isInteger(quantity) || quantity < 1 || quantity > 100 ||
       !Number.isFinite(price) || price < 0
     ) return false;
+
+    if (savedLines.has(lineKey(line))) {
+      subtotal += price * quantity;
+      if (!line.taxExempt) taxable += price * quantity;
+      for (const part of item?.recipe || []) {
+        const ingredient = inventory.find(x => x.id === part.inventoryId);
+        if (ingredient)
+          expectedCost += Number(part.quantity || 0) * quantity *
+            (size === 'half' ? 0.5 : 1) * Number(ingredient.cost || 0);
+      }
+      continue;
+    }
+
+    if (!item || item.available === false) return false;
 
     if (Array.isArray(item.channels) && !item.channels.includes(order.type)) return false;
 
@@ -87,9 +107,16 @@ function validStaffOrder(order, menu, inventory = []) {
     const cheese   = Boolean(line.cheese);
     const expected = base + (cheese ? Number(item.cheeseExtra || 0) : 0);
 
+    // AC tables may have their own prices.
+    const acBase = order.type !== 'Dine-in' ? null
+      : variantObj
+        ? (size === 'half' ? variantObj.acHalf : size === 'full' ? variantObj.acFull : variantObj.acPrice ?? variantObj.acFull)
+        : item.acPrice;
+    const isAcPrice = acBase != null && near(price, Number(acBase) + expected - base);
+
     if (
       !Number.isFinite(base) || !Number.isFinite(expected) ||
-      !near(price, expected) ||
+      !(near(price, expected) || isAcPrice) ||
       String(line.name || '') !== String(item.name || '') ||
       Boolean(line.taxExempt) !== Boolean(item.taxExempt)
     ) return false;
@@ -129,7 +156,22 @@ function validStaffOrder(order, menu, inventory = []) {
             type === 'percent' ? subtotal * Math.min(value, 100) / 100 : value);
 
   const tax   = round2(Math.max(0, taxable - (subtotal ? discount * taxable / subtotal : 0)) * rate / 100);
-  const total = round2(subtotal - discount + tax);
+  const charges = Array.isArray(order.extraCharges) ? order.extraCharges : [];
+  const setUp = { type: tableSetup?.acChargeType === 'amount' ? 'amount' : 'percent', value: Number(tableSetup?.acChargeValue) || 0 };
+  const isCharge = c => c && ((c.type === setUp.type && Number(c.value) === setUp.value) ||
+    (saved?.acCharge && c.type === saved.acCharge.type && Number(c.value) === Number(saved.acCharge.value)));
+  const acCharge = order.type === 'Dine-in' && isCharge(order.acCharge) ? Number(order.acCharge.value) : 0;
+  const acAmount = order.acCharge?.type === 'amount' ? acCharge : Math.round(subtotal * acCharge / 100);
+  const savedCharges = (saved?.extraCharges || []).filter(c => c?.kind !== 'ac').map(c => JSON.stringify(c));
+  if (
+    charges.length > 10 ||
+    charges.filter(c => c?.kind === 'ac').length > 1 ||
+    charges.some(c => c?.kind === 'ac'
+      ? !acCharge || !near(c.amount, acAmount)
+      : !savedCharges.includes(JSON.stringify(c)))
+  ) return false;
+
+  const total = round2(subtotal - discount + tax + charges.reduce((n, c) => n + Number(c.amount || 0), 0));
   const paid  = Number(order.amountPaid);
 
   // For 'percent' type, order.discount stores the percentage (e.g. 10 for 10%),
@@ -167,7 +209,9 @@ function validStaffOrder(order, menu, inventory = []) {
     !['Cash', 'UPI', 'Due', 'Other', 'Card', 'Part', 'Split', 'Bank transfer'].includes(order.paymentMethod)
   ) return false;
 
-  return ['Held', 'Received'].includes(order.status);
+  // An order can be taken and finished while the device is offline, so it may arrive closed or cancelled.
+  const done = order.posStatus === 'closed' || order.posStatus === 'cancelled';
+  return ['Held', 'Received', ...(done ? ['Served', 'Delivered', 'Cancelled'] : []), ...(saved ? ['Preparing', 'Ready'] : [])].includes(order.status);
 }
 
 module.exports = { passwordIsValid, normalizePhone, validStaffOrder };
